@@ -13,7 +13,8 @@ import me.jxl.kiosk.plugins.PluginHost;
 public final class HeatPumpCycleTableTest {
     public static void main(String[] args) throws Exception {
         testAggregationWithFullAndTodayRows();
-        testPluginLifecycleAndPublish();
+        testResolveFromDeviceEntities();
+        testPluginLifecycleAndDiscovery();
         System.out.println("HeatPumpCycleTableTest passed");
     }
 
@@ -77,12 +78,64 @@ public final class HeatPumpCycleTableTest {
         assertEquals(2.5, averages.get("dhw"), "avg dhw");
     }
 
-    private static void testPluginLifecycleAndPublish() throws Exception {
+    private static void testResolveFromDeviceEntities() {
+        List<String> deviceEntities = Arrays.asList(
+                "sensor.warmepumpe_h13_starts_gesamt",
+                "sensor.warmepumpe_h13_heiz_starts_gesamt",
+                "sensor.warmepumpe_h13_warmwasser_starts_gesamt",
+                "sensor.warmepumpe_h13_starts_heute",
+                "sensor.warmepumpe_h13_heiz_starts_heute",
+                "sensor.warmepumpe_h13_warmwasser_starts_heute",
+                "sensor.warmepumpe_h13_betriebsmodus",
+                "sensor.warmepumpe_h13_o_taktlaufzeit_24h",
+                "sensor.warmepumpe_h13_o_taktlaufzeit_7_tage",
+                "button.warmepumpe_h13_reset");
+
+        Map<String, String> explicit = new HashMap<String, String>();
+        explicit.put("starts_total_entity", "sensor.custom_total");
+        Map<String, String> resolved = CycleAggregator.resolveFromDeviceEntities(deviceEntities, explicit);
+
+        assertEquals("sensor.custom_total", resolved.get("starts_total_entity"), "explicit wins");
+        assertEquals("sensor.warmepumpe_h13_heiz_starts_gesamt", resolved.get("heating_starts_entity"), "heating");
+        assertEquals("sensor.warmepumpe_h13_warmwasser_starts_gesamt", resolved.get("dhw_starts_entity"), "dhw");
+        assertEquals("sensor.warmepumpe_h13_starts_heute", resolved.get("starts_today_entity"), "starts today");
+        assertEquals("sensor.warmepumpe_h13_heiz_starts_heute", resolved.get("heating_starts_today_entity"), "heating today");
+        assertEquals("sensor.warmepumpe_h13_warmwasser_starts_heute", resolved.get("dhw_starts_today_entity"), "dhw today");
+        assertEquals("sensor.warmepumpe_h13_betriebsmodus", resolved.get("mode_entity"), "mode");
+        assertEquals("sensor.warmepumpe_h13_o_taktlaufzeit_24h", resolved.get("avg_duration_24h_entity"), "dur 24h");
+        assertEquals("sensor.warmepumpe_h13_o_taktlaufzeit_7_tage", resolved.get("avg_duration_7d_entity"), "dur 7d");
+    }
+
+    private static void testPluginLifecycleAndDiscovery() throws Exception {
         FakeHost host = new FakeHost();
         HeatPumpCycleTablePlugin plugin = new HeatPumpCycleTablePlugin();
         plugin.start(host, Collections.<String, Object>emptyMap());
         assertTrue(host.lastPublished != null, "plugin should publish card data");
         assertEquals("tables", host.lastDataKey, "data key");
+        assertTrue(host.lastSubKey != null && host.lastSubKey.startsWith("resolve_"), "should start discovery subscription");
+
+        // Simulate HA render_template event returning sibling device entities
+        Map<String, Object> inner = new HashMap<String, Object>();
+        inner.put("result", Arrays.asList(
+                "sensor.wp_starts_gesamt",
+                "sensor.wp_heiz_starts_gesamt",
+                "sensor.wp_warmwasser_starts_gesamt",
+                "sensor.wp_betriebsmodus"));
+        Map<String, Object> payload = new HashMap<String, Object>();
+        payload.put("type", "event");
+        payload.put("event", inner);
+        plugin.onEvent("ks.ha.subscription." + host.lastSubKey, payload);
+
+        assertEquals(host.lastSubKey, host.lastUnsubKey, "should unsubscribe after receiving result");
+
+        @SuppressWarnings("unchecked")
+        Map<String, Object> tbl = (Map<String, Object>) host.lastPublished.get("sensor.wp_starts_gesamt||||7");
+        assertTrue(tbl != null, "table keyed by explicit config");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> resolved = (Map<String, Object>) tbl.get("resolved");
+        assertEquals("sensor.wp_heiz_starts_gesamt", resolved.get("heating_starts_entity"), "auto-resolved heating");
+        assertEquals("sensor.wp_betriebsmodus", resolved.get("mode_entity"), "auto-resolved mode");
+
         plugin.stop();
     }
 
@@ -106,6 +159,8 @@ public final class HeatPumpCycleTableTest {
 
     private static final class FakeHost implements PluginHost {
         String lastDataKey;
+        String lastSubKey;
+        String lastUnsubKey;
         Map<String, Object> lastPublished;
 
         @Override
@@ -120,7 +175,7 @@ public final class HeatPumpCycleTableTest {
                 callback.onResult(true, res, null);
             } else if ("getCardSettings".equals(command)) {
                 Map<String, Object> card = new HashMap<String, Object>();
-                card.put("starts_total_entity", "sensor.starts_total");
+                card.put("starts_total_entity", "sensor.wp_starts_gesamt");
                 card.put("days", 7);
                 Map<String, Object> cards = new HashMap<String, Object>();
                 cards.put("cycle-table", Collections.singletonList(card));
@@ -131,10 +186,21 @@ public final class HeatPumpCycleTableTest {
         }
 
         @Override
+        public void haSubscribe(String key, Map<String, Object> message, CommandCallback callback) {
+            this.lastSubKey = key;
+            callback.onResult(true, Collections.emptyMap(), null);
+        }
+
+        @Override
+        public void haUnsubscribe(String key) {
+            this.lastUnsubKey = key;
+        }
+
+        @Override
         public void haCall(Map<String, Object> message, CommandCallback callback) {
             assertEquals("recorder/statistics_during_period", message.get("type"), "haCall type");
             Map<String, Object> res = new HashMap<String, Object>();
-            res.put("sensor.starts_total", Collections.singletonList(
+            res.put("sensor.wp_starts_gesamt", Collections.singletonList(
                     stat("2026-12-19T00:00:00Z", 5, null)));
             callback.onResult(true, res, null);
         }

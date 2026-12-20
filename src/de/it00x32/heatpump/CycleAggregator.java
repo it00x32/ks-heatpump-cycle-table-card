@@ -7,14 +7,16 @@ import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.TimeZone;
+import java.util.regex.Pattern;
 
 /**
- * Pure Java 8 aggregation logic for heat pump daily cycle statistics.
- * Mirrors the calculation rules from it00x32/ha-heatpump-cycle-table-card.
+ * Pure Java 8 aggregation and entity auto-discovery logic for heat pump daily
+ * cycle statistics. Mirrors the rules from it00x32/ha-heatpump-cycle-table-card.
  */
 final class CycleAggregator {
     private CycleAggregator() {}
@@ -23,6 +25,34 @@ final class CycleAggregator {
     static final int MIN_DAYS = 1;
     static final int MAX_DAYS = 31;
 
+    private static final Pattern VALID_ENTITY_ID = Pattern.compile("^[a-z0-9_]+\\.[a-z0-9_]+$");
+
+    private static final String[][] ENTITY_ID_FALLBACK_PATTERNS = new String[][] {
+        {"heating_starts_today_entity", "(heating_starts_today|heiz_starts_heute)$"},
+        {"dhw_starts_today_entity", "(dhw_starts_today|warmwasser_starts_heute|hot_water_starts_today)$"},
+        {"starts_today_entity", "(starts_today|starts_heute)$"},
+        {"heating_starts_entity", "(heating_starts_total|heiz_starts_gesamt)$"},
+        {"dhw_starts_entity", "(dhw_starts_total|warmwasser_starts_gesamt|hot_water_starts_total)$"},
+        {"starts_total_entity", "(starts_total|starts_gesamt)$"},
+        {"mode_entity", "(mode|betriebsmodus|operating_mode)$"},
+        {"avg_duration_24h_entity", "(avg_cycle_duration_24h|taktlaufzeit_24h|duration_24h)$"},
+        {"avg_duration_7d_entity", "(avg_cycle_duration_7d|taktlaufzeit_7_tage|taktlaufzeit_7d|duration_7d)$"}
+    };
+
+    private static final Pattern[] COMPILED_PATTERNS = compilePatterns();
+
+    private static Pattern[] compilePatterns() {
+        Pattern[] compiled = new Pattern[ENTITY_ID_FALLBACK_PATTERNS.length];
+        for (int i = 0; i < ENTITY_ID_FALLBACK_PATTERNS.length; i++) {
+            compiled[i] = Pattern.compile(ENTITY_ID_FALLBACK_PATTERNS[i][1], Pattern.CASE_INSENSITIVE);
+        }
+        return compiled;
+    }
+
+    static boolean isValidEntityId(String entityId) {
+        return entityId != null && entityId.length() <= 255 && VALID_ENTITY_ID.matcher(entityId).matches();
+    }
+
     static final class CardSpec {
         final String key;
         final int days;
@@ -30,6 +60,12 @@ final class CycleAggregator {
         final String heatingStartsEntity;
         final String dhwStartsEntity;
         final String outdoorTempEntity;
+        final String startsTodayEntity;
+        final String heatingStartsTodayEntity;
+        final String dhwStartsTodayEntity;
+        final String modeEntity;
+        final String avgDuration24hEntity;
+        final String avgDuration7dEntity;
 
         CardSpec(
                 String startsTotalEntity,
@@ -37,21 +73,128 @@ final class CycleAggregator {
                 String dhwStartsEntity,
                 String outdoorTempEntity,
                 int days) {
+            this(startsTotalEntity, heatingStartsEntity, dhwStartsEntity, outdoorTempEntity,
+                    "", "", "", "", "", "", days, null);
+        }
+
+        CardSpec(
+                String startsTotalEntity,
+                String heatingStartsEntity,
+                String dhwStartsEntity,
+                String outdoorTempEntity,
+                String startsTodayEntity,
+                String heatingStartsTodayEntity,
+                String dhwStartsTodayEntity,
+                String modeEntity,
+                String avgDuration24hEntity,
+                String avgDuration7dEntity,
+                int days,
+                String explicitKey) {
             this.startsTotalEntity = trimToEmpty(startsTotalEntity);
             this.heatingStartsEntity = trimToEmpty(heatingStartsEntity);
             this.dhwStartsEntity = trimToEmpty(dhwStartsEntity);
             this.outdoorTempEntity = trimToEmpty(outdoorTempEntity);
+            this.startsTodayEntity = trimToEmpty(startsTodayEntity);
+            this.heatingStartsTodayEntity = trimToEmpty(heatingStartsTodayEntity);
+            this.dhwStartsTodayEntity = trimToEmpty(dhwStartsTodayEntity);
+            this.modeEntity = trimToEmpty(modeEntity);
+            this.avgDuration24hEntity = trimToEmpty(avgDuration24hEntity);
+            this.avgDuration7dEntity = trimToEmpty(avgDuration7dEntity);
             this.days = clampDays(days);
-            this.key = buildCardKey(
-                    this.startsTotalEntity,
-                    this.heatingStartsEntity,
-                    this.dhwStartsEntity,
-                    this.outdoorTempEntity,
-                    this.days);
+            this.key = explicitKey != null
+                    ? explicitKey
+                    : buildCardKey(
+                            this.startsTotalEntity,
+                            this.heatingStartsEntity,
+                            this.dhwStartsEntity,
+                            this.outdoorTempEntity,
+                            this.days);
+        }
+
+        static CardSpec fromConfig(Map<?, ?> cfg) {
+            return new CardSpec(
+                    trimToEmpty(cfg.get("starts_total_entity")),
+                    trimToEmpty(cfg.get("heating_starts_entity")),
+                    trimToEmpty(cfg.get("dhw_starts_entity")),
+                    trimToEmpty(cfg.get("outdoor_temp_entity")),
+                    trimToEmpty(cfg.get("starts_today_entity")),
+                    trimToEmpty(cfg.get("heating_starts_today_entity")),
+                    trimToEmpty(cfg.get("dhw_starts_today_entity")),
+                    trimToEmpty(cfg.get("mode_entity")),
+                    trimToEmpty(cfg.get("avg_duration_24h_entity")),
+                    trimToEmpty(cfg.get("avg_duration_7d_entity")),
+                    clampDays(cfg.get("days")),
+                    null);
         }
 
         boolean isConfigured() {
             return !startsTotalEntity.isEmpty() || !heatingStartsEntity.isEmpty() || !dhwStartsEntity.isEmpty();
+        }
+
+        /** Returns one explicit counter entity that can seed device auto-discovery, or empty string. */
+        String seedEntity() {
+            String[] candidates = new String[] {
+                startsTotalEntity,
+                heatingStartsEntity,
+                dhwStartsEntity,
+                startsTodayEntity,
+                heatingStartsTodayEntity,
+                dhwStartsTodayEntity,
+                modeEntity,
+                avgDuration24hEntity,
+                avgDuration7dEntity
+            };
+            for (String c : candidates) {
+                if (isValidEntityId(c)) return c;
+            }
+            return "";
+        }
+
+        /** True when at least one sibling counter field is empty and a valid seed entity exists. */
+        boolean needsDiscovery() {
+            if (seedEntity().isEmpty()) return false;
+            return startsTotalEntity.isEmpty()
+                    || heatingStartsEntity.isEmpty()
+                    || dhwStartsEntity.isEmpty()
+                    || startsTodayEntity.isEmpty()
+                    || heatingStartsTodayEntity.isEmpty()
+                    || dhwStartsTodayEntity.isEmpty()
+                    || modeEntity.isEmpty()
+                    || avgDuration24hEntity.isEmpty()
+                    || avgDuration7dEntity.isEmpty();
+        }
+
+        CardSpec withDiscoveredEntities(List<String> deviceEntities) {
+            if (deviceEntities == null || deviceEntities.isEmpty()) return this;
+            Map<String, String> explicit = toResolvedMap();
+            Map<String, String> merged = resolveFromDeviceEntities(deviceEntities, explicit);
+            return new CardSpec(
+                    merged.get("starts_total_entity"),
+                    merged.get("heating_starts_entity"),
+                    merged.get("dhw_starts_entity"),
+                    this.outdoorTempEntity,
+                    merged.get("starts_today_entity"),
+                    merged.get("heating_starts_today_entity"),
+                    merged.get("dhw_starts_today_entity"),
+                    merged.get("mode_entity"),
+                    merged.get("avg_duration_24h_entity"),
+                    merged.get("avg_duration_7d_entity"),
+                    this.days,
+                    this.key);
+        }
+
+        Map<String, String> toResolvedMap() {
+            Map<String, String> map = new LinkedHashMap<String, String>();
+            map.put("starts_total_entity", startsTotalEntity);
+            map.put("heating_starts_entity", heatingStartsEntity);
+            map.put("dhw_starts_entity", dhwStartsEntity);
+            map.put("starts_today_entity", startsTodayEntity);
+            map.put("heating_starts_today_entity", heatingStartsTodayEntity);
+            map.put("dhw_starts_today_entity", dhwStartsTodayEntity);
+            map.put("mode_entity", modeEntity);
+            map.put("avg_duration_24h_entity", avgDuration24hEntity);
+            map.put("avg_duration_7d_entity", avgDuration7dEntity);
+            return map;
         }
 
         List<String> statisticEntities() {
@@ -62,6 +205,37 @@ final class CycleAggregator {
             if (!outdoorTempEntity.isEmpty() && !list.contains(outdoorTempEntity)) list.add(outdoorTempEntity);
             return list;
         }
+    }
+
+    /**
+     * Resolve missing heatpump_cycle_counter sensor entity IDs from a device's entity list.
+     * Explicit entries in {@code explicitConfig} always win.
+     */
+    static Map<String, String> resolveFromDeviceEntities(
+            List<String> deviceEntities,
+            Map<String, String> explicitConfig) {
+        Map<String, String> resolved = new LinkedHashMap<String, String>();
+        if (explicitConfig != null) {
+            for (Map.Entry<String, String> e : explicitConfig.entrySet()) {
+                resolved.put(e.getKey(), trimToEmpty(e.getValue()));
+            }
+        }
+        if (deviceEntities == null) return resolved;
+
+        for (String entityId : deviceEntities) {
+            if (entityId == null || !entityId.startsWith("sensor.")) continue;
+            for (int i = 0; i < ENTITY_ID_FALLBACK_PATTERNS.length; i++) {
+                String field = ENTITY_ID_FALLBACK_PATTERNS[i][0];
+                if (COMPILED_PATTERNS[i].matcher(entityId).find()) {
+                    String current = resolved.get(field);
+                    if (current == null || current.isEmpty()) {
+                        resolved.put(field, entityId);
+                    }
+                    break;
+                }
+            }
+        }
+        return resolved;
     }
 
     static String buildCardKey(
@@ -123,13 +297,11 @@ final class CycleAggregator {
         if (raw instanceof String) {
             String s = ((String) raw).trim();
             if (s.isEmpty()) return null;
-            // Try numeric epoch string first
             Double num = toFiniteDouble(s);
             if (num != null) {
                 long ms = num.doubleValue() > 1e12 ? num.longValue() : (long) (num.doubleValue() * 1000.0);
                 return new Date(ms);
             }
-            // Parse ISO-8601 variants without java.time (minAndroidSdk 24 / Java 8)
             String[] patterns = new String[] {
                 "yyyy-MM-dd'T'HH:mm:ss.SSSXXX",
                 "yyyy-MM-dd'T'HH:mm:ssXXX",
@@ -207,6 +379,7 @@ final class CycleAggregator {
         out.put("configured", Boolean.valueOf(spec.isConfigured()));
         out.put("updated", formatClockTime(now, tz));
         out.put("error", null);
+        out.put("resolved", new HashMap<String, Object>(spec.toResolvedMap()));
 
         if (!spec.isConfigured()) {
             out.put("rows", new ArrayList<Object>());
@@ -228,7 +401,6 @@ final class CycleAggregator {
             dateKeys.add(toLocalDateKey(day.getTime(), tz));
         }
 
-        // Index stats: entity_id -> dateKey -> stat entry map
         Map<String, Map<String, Map<?, ?>>> indexed = new HashMap<String, Map<String, Map<?, ?>>>();
         if (statsByEntity != null) {
             for (Map.Entry<?, ?> entry : statsByEntity.entrySet()) {
@@ -286,7 +458,6 @@ final class CycleAggregator {
             Integer dhw = getChange(indexed, spec.dhwStartsEntity, dateKey);
             Double outdoor = getMean(indexed, spec.outdoorTempEntity, dateKey);
 
-            // Derive total from heating + dhw if starts_total is missing
             if (starts == null && (heating != null || dhw != null)) {
                 starts = Integer.valueOf((heating != null ? heating.intValue() : 0)
                         + (dhw != null ? dhw.intValue() : 0));

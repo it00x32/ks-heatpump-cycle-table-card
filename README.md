@@ -13,6 +13,7 @@ Displays a configurable N-day (1–31 days) summary table of heat pump compresso
 - **Native Flutter rendering**: Draws directly inside Kiosk Satellite's native dashboards using skin-aware colors and typography.
 - **No SQL or template sensors required**: Queries Home Assistant's `recorder/statistics_during_period` (`period: "day"`, `types: ["change", "mean"]`) over the shared WebSocket connection.
 - **Live today updates**: Reads `starts_today_entity`, `heating_starts_today_entity`, `dhw_starts_today_entity`, `mode_entity`, `avg_duration_24h_entity`, and `avg_duration_7d_entity` directly in the template for instant updates without waiting for a poll.
+- **1-entity device auto-discovery**: Because Kiosk Satellite card settings don't include a device picker, pick just **one** sensor from your Heat Pump Cycle Counter device (e.g. `starts_total_entity`) and the plugin automatically discovers the remaining sibling sensors via Home Assistant (`device_entities(device_id(...))`). Any entity you set explicitly always overrides the auto-detected one.
 - **Multiple cards supported**: Each card instance on a dashboard gets its own aggregated dataset keyed by its configured entities and day window.
 - **Smart polling**: Automatically refreshes every 10 minutes only while a card is visible on screen, and immediately when a card becomes visible or its settings change.
 

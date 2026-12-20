@@ -6,23 +6,31 @@
     "key": "=(config.starts_total_entity ?? '') + '|' + (config.heating_starts_entity ?? '') + '|' + (config.dhw_starts_entity ?? '') + '|' + (config.outdoor_temp_entity ?? '') + '|' + (config.days ?? 7)",
     "tbl": "=data.tables[key]",
     "configured": "=(config.starts_total_entity ?? '') != '' || (config.heating_starts_entity ?? '') != '' || (config.dhw_starts_entity ?? '') != ''",
-    "show_heat": "=(config.heating_starts_entity ?? '') != '' || (config.heating_starts_today_entity ?? '') != ''",
-    "show_dhw": "=(config.dhw_starts_entity ?? '') != '' || (config.dhw_starts_today_entity ?? '') != ''",
+    "eff_heat_ent": "=(config.heating_starts_entity ?? '') != '' ? config.heating_starts_entity : (tbl.resolved.heating_starts_entity ?? '')",
+    "eff_dhw_ent": "=(config.dhw_starts_entity ?? '') != '' ? config.dhw_starts_entity : (tbl.resolved.dhw_starts_entity ?? '')",
+    "eff_starts_today_ent": "=(config.starts_today_entity ?? '') != '' ? config.starts_today_entity : (tbl.resolved.starts_today_entity ?? '')",
+    "eff_heat_today_ent": "=(config.heating_starts_today_entity ?? '') != '' ? config.heating_starts_today_entity : (tbl.resolved.heating_starts_today_entity ?? '')",
+    "eff_dhw_today_ent": "=(config.dhw_starts_today_entity ?? '') != '' ? config.dhw_starts_today_entity : (tbl.resolved.dhw_starts_today_entity ?? '')",
+    "eff_mode_ent": "=(config.mode_entity ?? '') != '' ? config.mode_entity : (tbl.resolved.mode_entity ?? '')",
+    "eff_dur24_ent": "=(config.avg_duration_24h_entity ?? '') != '' ? config.avg_duration_24h_entity : (tbl.resolved.avg_duration_24h_entity ?? '')",
+    "eff_dur7d_ent": "=(config.avg_duration_7d_entity ?? '') != '' ? config.avg_duration_7d_entity : (tbl.resolved.avg_duration_7d_entity ?? '')",
+    "show_heat": "=eff_heat_ent != '' || eff_heat_today_ent != ''",
+    "show_dhw": "=eff_dhw_ent != '' || eff_dhw_today_ent != ''",
     "show_temp": "=(config.outdoor_temp_entity ?? '') != ''",
-    "live_starts": "=(config.starts_today_entity ?? '') != '' ? num(state(config.starts_today_entity)) : null",
-    "live_heat": "=(config.heating_starts_today_entity ?? '') != '' ? num(state(config.heating_starts_today_entity)) : null",
-    "live_dhw": "=(config.dhw_starts_today_entity ?? '') != '' ? num(state(config.dhw_starts_today_entity)) : null",
+    "live_starts": "=eff_starts_today_ent != '' ? num(state(eff_starts_today_ent)) : null",
+    "live_heat": "=eff_heat_today_ent != '' ? num(state(eff_heat_today_ent)) : null",
+    "live_dhw": "=eff_dhw_today_ent != '' ? num(state(eff_dhw_today_ent)) : null",
     "today_starts": "=live_starts ?? tbl.today_starts",
     "today_heat": "=live_heat ?? tbl.today_heating",
     "today_dhw": "=live_dhw ?? tbl.today_dhw",
     "total_starts": "=tbl.prior_starts != null || today_starts != null ? (tbl.prior_starts ?? 0) + (today_starts ?? 0) : tbl.totals.starts",
     "total_heat": "=tbl.prior_heating != null || today_heat != null ? (tbl.prior_heating ?? 0) + (today_heat ?? 0) : tbl.totals.heating",
     "total_dhw": "=tbl.prior_dhw != null || today_dhw != null ? (tbl.prior_dhw ?? 0) + (today_dhw ?? 0) : tbl.totals.dhw",
-    "mode_raw": "=(config.mode_entity ?? '') != '' ? lower(str(state(config.mode_entity) ?? '')) : ''",
-    "mode_label": "=mode_raw == 'heating' || mode_raw == 'heizen' ? 'Heizen' : (mode_raw == 'dhw' || mode_raw == 'hot_water' || mode_raw == 'warmwasser' ? 'Warmwasser' : (mode_raw == 'standby' || mode_raw == 'idle' || mode_raw == 'off' ? 'Standby' : ((config.mode_entity ?? '') != '' ? text(config.mode_entity) : '')))",
+    "mode_raw": "=eff_mode_ent != '' ? lower(str(state(eff_mode_ent) ?? '')) : ''",
+    "mode_label": "=mode_raw == 'heating' || mode_raw == 'heizen' ? 'Heizen' : (mode_raw == 'dhw' || mode_raw == 'hot_water' || mode_raw == 'warmwasser' ? 'Warmwasser' : (mode_raw == 'standby' || mode_raw == 'idle' || mode_raw == 'off' ? 'Standby' : (eff_mode_ent != '' ? text(eff_mode_ent) : '')))",
     "mode_color": "=mode_raw == 'heating' || mode_raw == 'heizen' ? '#03a9f4' : (mode_raw == 'dhw' || mode_raw == 'hot_water' || mode_raw == 'warmwasser' ? '#ff7043' : skin.muted)",
-    "dur_24h": "=(config.avg_duration_24h_entity ?? '') != '' ? num(state(config.avg_duration_24h_entity)) : null",
-    "dur_7d": "=(config.avg_duration_7d_entity ?? '') != '' ? num(state(config.avg_duration_7d_entity)) : null"
+    "dur_24h": "=eff_dur24_ent != '' ? num(state(eff_dur24_ent)) : null",
+    "dur_7d": "=eff_dur7d_ent != '' ? num(state(eff_dur7d_ent)) : null"
   },
   "children": [
     {
@@ -177,7 +185,7 @@
         },
         {
           "type": "box",
-          "visible": "=(config.avg_duration_24h_entity ?? '') != ''",
+          "visible": "=eff_dur24_ent != ''",
           "flex": 1,
           "padding": [
             8,
@@ -208,7 +216,7 @@
         },
         {
           "type": "box",
-          "visible": "=(config.avg_duration_7d_entity ?? '') != ''",
+          "visible": "=eff_dur7d_ent != ''",
           "flex": 1,
           "padding": [
             8,

@@ -21,20 +21,26 @@ import me.jxl.kiosk.plugins.PluginHost;
 
 /**
  * Kiosk Satellite native dashboard plugin for Heat Pump Cycle Table Card.
- * Reads placed card configurations via {@code getCardSettings}, fetches daily
- * recorder statistics from Home Assistant via {@code recorder/statistics_during_period},
- * and publishes aggregated tables as card data under key {@code tables}.
+ * Reads placed card configurations via {@code getCardSettings}, optionally
+ * auto-discovers sibling heatpump_cycle_counter entities from the same Home
+ * Assistant device via a short-lived {@code render_template} subscription,
+ * fetches daily recorder statistics via {@code recorder/statistics_during_period},
+ * and publishes aggregated tables under card data key {@code tables}.
  */
 public final class HeatPumpCycleTablePlugin implements KioskPlugin {
     private static final String CARD_KEY = "cycle-table";
     private static final String DATA_KEY = "tables";
+    private static final String RESOLVE_PREFIX = "resolve_";
     private static final long REFRESH_INTERVAL_MINUTES = 10L;
 
     private PluginHost host;
     private ScheduledExecutorService scheduler;
     private ScheduledFuture<?> refreshTask;
     private int shownCount;
-    private Map<String, CycleAggregator.CardSpec> activeSpecs = new LinkedHashMap<String, CycleAggregator.CardSpec>();
+    private Map<String, CycleAggregator.CardSpec> rawSpecs = new LinkedHashMap<String, CycleAggregator.CardSpec>();
+    private final Map<String, List<String>> deviceEntitiesBySeed = new HashMap<String, List<String>>();
+    private final Map<String, String> pendingSeedBySubKey = new HashMap<String, String>();
+    private final Set<String> activeSeedsInFlight = new LinkedHashSet<String>();
     private final Map<String, Object> publishedTables = new HashMap<String, Object>();
 
     @Override
@@ -62,6 +68,9 @@ public final class HeatPumpCycleTablePlugin implements KioskPlugin {
     @Override
     public void execute(String command, Map<String, Object> arguments) {
         if ("refresh".equals(command)) {
+            synchronized (this) {
+                deviceEntitiesBySeed.clear();
+            }
             readCardSettingsAndRefresh();
         }
     }
@@ -72,6 +81,8 @@ public final class HeatPumpCycleTablePlugin implements KioskPlugin {
             updateShown(readInt(payload.get("shown")));
         } else if ("ks.cards.settings".equals(event)) {
             readCardSettingsAndRefresh();
+        } else if (event != null && event.startsWith("ks.ha.subscription." + RESOLVE_PREFIX)) {
+            handleDiscoveryEvent(event.substring("ks.ha.subscription.".length()), payload);
         }
     }
 
@@ -129,39 +140,101 @@ public final class HeatPumpCycleTablePlugin implements KioskPlugin {
             if (listObj instanceof List) {
                 for (Object item : (List<?>) listObj) {
                     if (!(item instanceof Map)) continue;
-                    Map<?, ?> cfg = (Map<?, ?>) item;
-                    int days = CycleAggregator.clampDays(cfg.get("days"));
-                    CycleAggregator.CardSpec spec = new CycleAggregator.CardSpec(
-                            CycleAggregator.trimToEmpty(cfg.get("starts_total_entity")),
-                            CycleAggregator.trimToEmpty(cfg.get("heating_starts_entity")),
-                            CycleAggregator.trimToEmpty(cfg.get("dhw_starts_entity")),
-                            CycleAggregator.trimToEmpty(cfg.get("outdoor_temp_entity")),
-                            days);
+                    CycleAggregator.CardSpec spec = CycleAggregator.CardSpec.fromConfig((Map<?, ?>) item);
                     specs.put(spec.key, spec);
                 }
             }
             synchronized (this) {
-                activeSpecs = specs;
+                rawSpecs = specs;
             }
+            discoverMissingEntities(h, specs);
             fetchAllStatistics();
         });
+    }
+
+    private void discoverMissingEntities(PluginHost h, Map<String, CycleAggregator.CardSpec> specs) {
+        for (CycleAggregator.CardSpec spec : specs.values()) {
+            if (!spec.needsDiscovery()) continue;
+            final String seed = spec.seedEntity();
+            final String subKey = RESOLVE_PREFIX + Integer.toHexString(seed.hashCode() & 0x7fffffff);
+            synchronized (this) {
+                if (deviceEntitiesBySeed.containsKey(seed) || activeSeedsInFlight.contains(seed)) {
+                    continue;
+                }
+                activeSeedsInFlight.add(seed);
+                pendingSeedBySubKey.put(subKey, seed);
+            }
+
+            Map<String, Object> msg = new HashMap<String, Object>();
+            msg.put("type", "render_template");
+            msg.put("template", "{{ device_entities(device_id('" + seed + "')) | list }}");
+            msg.put("report_errors", Boolean.TRUE);
+            h.haSubscribe(subKey, msg, (ok, data, error) -> {
+                if (!ok) {
+                    synchronized (this) {
+                        activeSeedsInFlight.remove(seed);
+                        pendingSeedBySubKey.remove(subKey);
+                    }
+                    h.haUnsubscribe(subKey);
+                }
+            });
+        }
+    }
+
+    private void handleDiscoveryEvent(String subKey, Map<String, Object> payload) {
+        final PluginHost h = this.host;
+        final String seed;
+        synchronized (this) {
+            seed = pendingSeedBySubKey.remove(subKey);
+            if (seed != null) activeSeedsInFlight.remove(seed);
+        }
+        if (h != null) {
+            h.haUnsubscribe(subKey);
+        }
+        if (seed == null || payload == null || !"event".equals(payload.get("type"))) return;
+
+        Object eventObj = payload.get("event");
+        if (!(eventObj instanceof Map)) return;
+        Map<?, ?> eventMap = (Map<?, ?>) eventObj;
+        if (eventMap.containsKey("error")) return;
+
+        Object result = eventMap.get("result");
+        List<String> entityIds = new ArrayList<String>();
+        if (result instanceof List) {
+            for (Object item : (List<?>) result) {
+                if (item instanceof String) {
+                    entityIds.add((String) item);
+                }
+            }
+        }
+        synchronized (this) {
+            deviceEntitiesBySeed.put(seed, entityIds);
+        }
+        fetchAllStatistics();
+    }
+
+    private List<CycleAggregator.CardSpec> resolvedSpecs() {
+        List<CycleAggregator.CardSpec> out = new ArrayList<CycleAggregator.CardSpec>();
+        synchronized (this) {
+            for (CycleAggregator.CardSpec raw : rawSpecs.values()) {
+                String seed = raw.seedEntity();
+                List<String> discovered = !seed.isEmpty() ? deviceEntitiesBySeed.get(seed) : null;
+                out.add(discovered != null ? raw.withDiscoveredEntities(discovered) : raw);
+            }
+        }
+        return out;
     }
 
     void fetchAllStatistics() {
         final PluginHost h = this.host;
         if (h == null) return;
 
-        final List<CycleAggregator.CardSpec> specs;
-        synchronized (this) {
-            specs = new ArrayList<CycleAggregator.CardSpec>(activeSpecs.values());
-        }
-
+        final List<CycleAggregator.CardSpec> specs = resolvedSpecs();
         if (specs.isEmpty()) {
             h.publishCardData(DATA_KEY, Collections.<String, Object>emptyMap());
             return;
         }
 
-        // Collect the union of all needed statistic entity IDs and maximum window size.
         Set<String> allEntities = new LinkedHashSet<String>();
         int maxDays = 1;
         Map<String, Object> nextTables = new HashMap<String, Object>();
@@ -200,6 +273,7 @@ public final class HeatPumpCycleTablePlugin implements KioskPlugin {
                         tbl.put("configured", Boolean.TRUE);
                         tbl.put("updated", CycleAggregator.formatClockTime(now, tz));
                         tbl.put("error", error != null ? error : "Unknown error");
+                        tbl.put("resolved", new HashMap<String, Object>(spec.toResolvedMap()));
                         tbl.put("rows", new ArrayList<Object>());
                         errorTables.put(spec.key, tbl);
                     }
