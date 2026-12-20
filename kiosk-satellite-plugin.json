@@ -3,7 +3,7 @@
   "apiVersion": 1,
   "id": "heatpump-cycle-table-card",
   "name": "Heat Pump Cycle Table",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "minAndroidSdk": 24,
   "minAppVersion": "2026.12.23",
   "entryClass": "de.it00x32.heatpump.HeatPumpCycleTablePlugin",

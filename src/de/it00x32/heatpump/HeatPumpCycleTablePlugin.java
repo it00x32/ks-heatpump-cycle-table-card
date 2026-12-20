@@ -25,11 +25,11 @@ import me.jxl.kiosk.plugins.PluginHost;
  * auto-discovers sibling heatpump_cycle_counter entities from the same Home
  * Assistant device via a short-lived {@code render_template} subscription,
  * fetches daily recorder statistics via {@code recorder/statistics_during_period},
- * and publishes aggregated tables under card data key {@code tables}.
+ * and publishes aggregated tables under card data key {@code heatpump}.
  */
 public final class HeatPumpCycleTablePlugin implements KioskPlugin {
     private static final String CARD_KEY = "cycle-table";
-    private static final String DATA_KEY = "tables";
+    private static final String DATA_KEY = "heatpump";
     private static final String RESOLVE_PREFIX = "resolve_";
     private static final long REFRESH_INTERVAL_MINUTES = 10L;
 
@@ -41,7 +41,6 @@ public final class HeatPumpCycleTablePlugin implements KioskPlugin {
     private final Map<String, List<String>> deviceEntitiesBySeed = new HashMap<String, List<String>>();
     private final Map<String, String> pendingSeedBySubKey = new HashMap<String, String>();
     private final Set<String> activeSeedsInFlight = new LinkedHashSet<String>();
-    private final Map<String, Object> publishedTables = new HashMap<String, Object>();
 
     @Override
     public void start(PluginHost host, Map<String, Object> settings) {
@@ -130,11 +129,17 @@ public final class HeatPumpCycleTablePlugin implements KioskPlugin {
         if (h == null) return;
         h.executeCommand("getCardSettings", Collections.<String, Object>emptyMap(), (ok, data, error) -> {
             if (!ok || !(data instanceof Map)) {
-                if (error != null) h.status("Failed to read card settings: " + error, true);
+                String msg = "getCardSettings failed: " + (error != null ? error : "invalid response");
+                h.status(msg, true);
+                h.log(msg);
+                publishPayload(h, Collections.<Object>emptyList(), msg);
                 return;
             }
             Object cardsObj = ((Map<?, ?>) data).get("cards");
-            if (!(cardsObj instanceof Map)) return;
+            if (!(cardsObj instanceof Map)) {
+                publishPayload(h, Collections.<Object>emptyList(), "No cards map returned");
+                return;
+            }
             Object listObj = ((Map<?, ?>) cardsObj).get(CARD_KEY);
             Map<String, CycleAggregator.CardSpec> specs = new LinkedHashMap<String, CycleAggregator.CardSpec>();
             if (listObj instanceof List) {
@@ -176,6 +181,7 @@ public final class HeatPumpCycleTablePlugin implements KioskPlugin {
                         pendingSeedBySubKey.remove(subKey);
                     }
                     h.haUnsubscribe(subKey);
+                    h.log("Device discovery failed for " + seed + ": " + error);
                 }
             });
         }
@@ -196,7 +202,10 @@ public final class HeatPumpCycleTablePlugin implements KioskPlugin {
         Object eventObj = payload.get("event");
         if (!(eventObj instanceof Map)) return;
         Map<?, ?> eventMap = (Map<?, ?>) eventObj;
-        if (eventMap.containsKey("error")) return;
+        if (eventMap.containsKey("error")) {
+            if (h != null) h.log("Device discovery template error for " + seed + ": " + eventMap.get("error"));
+            return;
+        }
 
         Object result = eventMap.get("result");
         List<String> entityIds = new ArrayList<String>();
@@ -210,16 +219,30 @@ public final class HeatPumpCycleTablePlugin implements KioskPlugin {
         synchronized (this) {
             deviceEntitiesBySeed.put(seed, entityIds);
         }
+        if (h != null) {
+            h.log("Discovered " + entityIds.size() + " entities for " + seed);
+        }
         fetchAllStatistics();
     }
 
-    private List<CycleAggregator.CardSpec> resolvedSpecs() {
-        List<CycleAggregator.CardSpec> out = new ArrayList<CycleAggregator.CardSpec>();
+    private static final class SpecPair {
+        final CycleAggregator.CardSpec raw;
+        final CycleAggregator.CardSpec resolved;
+
+        SpecPair(CycleAggregator.CardSpec raw, CycleAggregator.CardSpec resolved) {
+            this.raw = raw;
+            this.resolved = resolved;
+        }
+    }
+
+    private List<SpecPair> specPairs() {
+        List<SpecPair> out = new ArrayList<SpecPair>();
         synchronized (this) {
             for (CycleAggregator.CardSpec raw : rawSpecs.values()) {
                 String seed = raw.seedEntity();
                 List<String> discovered = !seed.isEmpty() ? deviceEntitiesBySeed.get(seed) : null;
-                out.add(discovered != null ? raw.withDiscoveredEntities(discovered) : raw);
+                CycleAggregator.CardSpec resolved = discovered != null ? raw.withDiscoveredEntities(discovered) : raw;
+                out.add(new SpecPair(raw, resolved));
             }
         }
         return out;
@@ -229,29 +252,29 @@ public final class HeatPumpCycleTablePlugin implements KioskPlugin {
         final PluginHost h = this.host;
         if (h == null) return;
 
-        final List<CycleAggregator.CardSpec> specs = resolvedSpecs();
-        if (specs.isEmpty()) {
-            h.publishCardData(DATA_KEY, Collections.<String, Object>emptyMap());
+        final List<SpecPair> pairs = specPairs();
+        if (pairs.isEmpty()) {
+            publishPayload(h, Collections.<Object>emptyList(), null);
             return;
         }
 
         Set<String> allEntities = new LinkedHashSet<String>();
         int maxDays = 1;
-        Map<String, Object> nextTables = new HashMap<String, Object>();
+        List<Object> readyItems = new ArrayList<Object>();
         final Date now = new Date();
         final TimeZone tz = TimeZone.getDefault();
 
-        for (CycleAggregator.CardSpec spec : specs) {
-            if (!spec.isConfigured()) {
-                nextTables.put(spec.key, CycleAggregator.buildTableData(spec, null, now, tz));
+        for (SpecPair pair : pairs) {
+            if (!pair.resolved.isConfigured()) {
+                readyItems.add(attachMatchFields(pair.raw, CycleAggregator.buildTableData(pair.resolved, null, now, tz)));
                 continue;
             }
-            allEntities.addAll(spec.statisticEntities());
-            if (spec.days > maxDays) maxDays = spec.days;
+            allEntities.addAll(pair.resolved.statisticEntities());
+            if (pair.resolved.days > maxDays) maxDays = pair.resolved.days;
         }
 
         if (allEntities.isEmpty()) {
-            publishTables(h, nextTables);
+            publishPayload(h, readyItems, null);
             return;
         }
 
@@ -265,44 +288,60 @@ public final class HeatPumpCycleTablePlugin implements KioskPlugin {
 
         h.haCall(message, (ok, data, error) -> {
             if (!ok) {
-                h.status("Failed to load statistics: " + error, true);
-                Map<String, Object> errorTables = new HashMap<String, Object>(nextTables);
-                for (CycleAggregator.CardSpec spec : specs) {
-                    if (spec.isConfigured()) {
+                String msg = "Failed to load statistics: " + (error != null ? error : "Unknown error");
+                h.status(msg, true);
+                h.log(msg);
+                List<Object> errorItems = new ArrayList<Object>(readyItems);
+                for (SpecPair pair : pairs) {
+                    if (pair.resolved.isConfigured()) {
                         Map<String, Object> tbl = new HashMap<String, Object>();
                         tbl.put("configured", Boolean.TRUE);
                         tbl.put("updated", CycleAggregator.formatClockTime(now, tz));
                         tbl.put("error", error != null ? error : "Unknown error");
-                        tbl.put("resolved", new HashMap<String, Object>(spec.toResolvedMap()));
+                        tbl.put("resolved", new HashMap<String, Object>(pair.resolved.toResolvedMap()));
                         tbl.put("rows", new ArrayList<Object>());
-                        errorTables.put(spec.key, tbl);
+                        errorItems.add(attachMatchFields(pair.raw, tbl));
                     }
                 }
-                publishTables(h, errorTables);
+                publishPayload(h, errorItems, msg);
                 return;
             }
 
             Map<?, ?> statsByEntity = data instanceof Map ? (Map<?, ?>) data : Collections.emptyMap();
-            Map<String, Object> tables = new HashMap<String, Object>(nextTables);
-            for (CycleAggregator.CardSpec spec : specs) {
-                if (spec.isConfigured()) {
-                    tables.put(spec.key, CycleAggregator.buildTableData(spec, statsByEntity, now, tz));
+            List<Object> items = new ArrayList<Object>(readyItems);
+            for (SpecPair pair : pairs) {
+                if (pair.resolved.isConfigured()) {
+                    Map<String, Object> tbl = CycleAggregator.buildTableData(pair.resolved, statsByEntity, now, tz);
+                    items.add(attachMatchFields(pair.raw, tbl));
                 }
             }
-            h.status("Updated " + tables.size() + " card(s) at " + CycleAggregator.formatClockTime(now, tz), false);
-            publishTables(h, tables);
+            h.status("Updated " + items.size() + " card(s) at " + CycleAggregator.formatClockTime(now, tz), false);
+            publishPayload(h, items, null);
         });
     }
 
-    private void publishTables(PluginHost h, Map<String, Object> tables) {
-        synchronized (publishedTables) {
-            publishedTables.clear();
-            publishedTables.putAll(tables);
+    /** Attach raw config fields so the template matches its own card via find(...) without long map keys. */
+    private static Map<String, Object> attachMatchFields(CycleAggregator.CardSpec raw, Map<String, Object> tbl) {
+        tbl.put("match_total", raw.startsTotalEntity);
+        tbl.put("match_heat", raw.heatingStartsEntity);
+        tbl.put("match_dhw", raw.dhwStartsEntity);
+        tbl.put("match_temp", raw.outdoorTempEntity);
+        tbl.put("match_days", Integer.valueOf(raw.days));
+        return tbl;
+    }
+
+    private void publishPayload(PluginHost h, List<Object> items, String globalError) {
+        Map<String, Object> payload = new HashMap<String, Object>();
+        payload.put("items", items);
+        if (globalError != null) {
+            payload.put("error", globalError);
         }
         try {
-            h.publishCardData(DATA_KEY, tables);
+            h.publishCardData(DATA_KEY, payload);
         } catch (Throwable error) {
-            h.status("Failed to publish card data: " + error.getMessage(), true);
+            String msg = "Failed to publish card data: " + error.getMessage();
+            h.status(msg, true);
+            h.log(msg);
         }
     }
 

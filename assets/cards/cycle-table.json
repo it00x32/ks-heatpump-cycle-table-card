@@ -3,8 +3,8 @@
   "align": "stretch",
   "gap": 10,
   "let": {
-    "key": "=(config.starts_total_entity ?? '') + '|' + (config.heating_starts_entity ?? '') + '|' + (config.dhw_starts_entity ?? '') + '|' + (config.outdoor_temp_entity ?? '') + '|' + (config.days ?? 7)",
-    "tbl": "=data.tables[key]",
+    "tbl": "=find(data.heatpump.items ?? [], t => t.match_total == (config.starts_total_entity ?? '') && t.match_heat == (config.heating_starts_entity ?? '') && t.match_dhw == (config.dhw_starts_entity ?? '') && t.match_temp == (config.outdoor_temp_entity ?? '') && t.match_days == round(config.days ?? 7))",
+    "global_error": "=data.heatpump.error",
     "configured": "=(config.starts_total_entity ?? '') != '' || (config.heating_starts_entity ?? '') != '' || (config.dhw_starts_entity ?? '') != ''",
     "eff_heat_ent": "=(config.heating_starts_entity ?? '') != '' ? config.heating_starts_entity : (tbl.resolved.heating_starts_entity ?? '')",
     "eff_dhw_ent": "=(config.dhw_starts_entity ?? '') != '' ? config.dhw_starts_entity : (tbl.resolved.dhw_starts_entity ?? '')",
@@ -94,20 +94,20 @@
     },
     {
       "type": "box",
-      "visible": "=configured && tbl.error != null",
+      "visible": "=configured && (tbl.error != null || global_error != null)",
       "padding": 12,
       "radius": 10,
       "fill": "=alpha('#db4437', 0.12)",
       "child": {
         "type": "text",
-        "text": "='Fehler beim Laden der Statistiken: ' + tbl.error",
+        "text": "='Fehler beim Laden der Statistiken: ' + (tbl.error ?? global_error)",
         "size": "=size.state",
         "color": "#db4437"
       }
     },
     {
       "type": "box",
-      "visible": "=configured && tbl == null",
+      "visible": "=configured && tbl == null && global_error == null",
       "padding": 12,
       "radius": 10,
       "fill": "skin.box",

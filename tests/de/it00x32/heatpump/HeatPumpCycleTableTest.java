@@ -111,16 +111,16 @@ public final class HeatPumpCycleTableTest {
         HeatPumpCycleTablePlugin plugin = new HeatPumpCycleTablePlugin();
         plugin.start(host, Collections.<String, Object>emptyMap());
         assertTrue(host.lastPublished != null, "plugin should publish card data");
-        assertEquals("tables", host.lastDataKey, "data key");
+        assertEquals("heatpump", host.lastDataKey, "data key");
         assertTrue(host.lastSubKey != null && host.lastSubKey.startsWith("resolve_"), "should start discovery subscription");
 
         // Simulate HA render_template event returning sibling device entities
         Map<String, Object> inner = new HashMap<String, Object>();
         inner.put("result", Arrays.asList(
-                "sensor.wp_starts_gesamt",
-                "sensor.wp_heiz_starts_gesamt",
-                "sensor.wp_warmwasser_starts_gesamt",
-                "sensor.wp_betriebsmodus"));
+                "sensor.warmepumpen_startzahler_starts_gesamt",
+                "sensor.warmepumpen_startzahler_heiz_starts_gesamt",
+                "sensor.warmepumpen_startzahler_warmwasser_starts_gesamt",
+                "sensor.warmepumpen_startzahler_betriebsmodus"));
         Map<String, Object> payload = new HashMap<String, Object>();
         payload.put("type", "event");
         payload.put("event", inner);
@@ -129,12 +129,16 @@ public final class HeatPumpCycleTableTest {
         assertEquals(host.lastSubKey, host.lastUnsubKey, "should unsubscribe after receiving result");
 
         @SuppressWarnings("unchecked")
-        Map<String, Object> tbl = (Map<String, Object>) host.lastPublished.get("sensor.wp_starts_gesamt||||7");
-        assertTrue(tbl != null, "table keyed by explicit config");
+        List<Map<String, Object>> items = (List<Map<String, Object>>) host.lastPublished.get("items");
+        assertTrue(items != null && items.size() == 1, "should publish 1 item");
+        Map<String, Object> tbl = items.get(0);
+        assertEquals("sensor.warmepumpen_startzahler_starts_gesamt", tbl.get("match_total"), "match_total");
+        assertEquals("sensor.gw2000a_outdoor_temperature", tbl.get("match_temp"), "match_temp");
+        assertEquals(7, tbl.get("match_days"), "match_days");
         @SuppressWarnings("unchecked")
         Map<String, Object> resolved = (Map<String, Object>) tbl.get("resolved");
-        assertEquals("sensor.wp_heiz_starts_gesamt", resolved.get("heating_starts_entity"), "auto-resolved heating");
-        assertEquals("sensor.wp_betriebsmodus", resolved.get("mode_entity"), "auto-resolved mode");
+        assertEquals("sensor.warmepumpen_startzahler_heiz_starts_gesamt", resolved.get("heating_starts_entity"), "auto-resolved heating");
+        assertEquals("sensor.warmepumpen_startzahler_betriebsmodus", resolved.get("mode_entity"), "auto-resolved mode");
 
         plugin.stop();
     }
@@ -175,7 +179,8 @@ public final class HeatPumpCycleTableTest {
                 callback.onResult(true, res, null);
             } else if ("getCardSettings".equals(command)) {
                 Map<String, Object> card = new HashMap<String, Object>();
-                card.put("starts_total_entity", "sensor.wp_starts_gesamt");
+                card.put("starts_total_entity", "sensor.warmepumpen_startzahler_starts_gesamt");
+                card.put("outdoor_temp_entity", "sensor.gw2000a_outdoor_temperature");
                 card.put("days", 7);
                 Map<String, Object> cards = new HashMap<String, Object>();
                 cards.put("cycle-table", Collections.singletonList(card));
@@ -200,7 +205,7 @@ public final class HeatPumpCycleTableTest {
         public void haCall(Map<String, Object> message, CommandCallback callback) {
             assertEquals("recorder/statistics_during_period", message.get("type"), "haCall type");
             Map<String, Object> res = new HashMap<String, Object>();
-            res.put("sensor.wp_starts_gesamt", Collections.singletonList(
+            res.put("sensor.warmepumpen_startzahler_starts_gesamt", Collections.singletonList(
                     stat("2026-12-19T00:00:00Z", 5, null)));
             callback.onResult(true, res, null);
         }
