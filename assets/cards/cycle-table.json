@@ -1,0 +1,521 @@
+{
+  "type": "column",
+  "align": "stretch",
+  "gap": 10,
+  "let": {
+    "key": "=(config.starts_total_entity ?? '') + '|' + (config.heating_starts_entity ?? '') + '|' + (config.dhw_starts_entity ?? '') + '|' + (config.outdoor_temp_entity ?? '') + '|' + (config.days ?? 7)",
+    "tbl": "=data.tables[key]",
+    "configured": "=(config.starts_total_entity ?? '') != '' || (config.heating_starts_entity ?? '') != '' || (config.dhw_starts_entity ?? '') != ''",
+    "show_heat": "=(config.heating_starts_entity ?? '') != '' || (config.heating_starts_today_entity ?? '') != ''",
+    "show_dhw": "=(config.dhw_starts_entity ?? '') != '' || (config.dhw_starts_today_entity ?? '') != ''",
+    "show_temp": "=(config.outdoor_temp_entity ?? '') != ''",
+    "live_starts": "=(config.starts_today_entity ?? '') != '' ? num(state(config.starts_today_entity)) : null",
+    "live_heat": "=(config.heating_starts_today_entity ?? '') != '' ? num(state(config.heating_starts_today_entity)) : null",
+    "live_dhw": "=(config.dhw_starts_today_entity ?? '') != '' ? num(state(config.dhw_starts_today_entity)) : null",
+    "today_starts": "=live_starts ?? tbl.today_starts",
+    "today_heat": "=live_heat ?? tbl.today_heating",
+    "today_dhw": "=live_dhw ?? tbl.today_dhw",
+    "total_starts": "=tbl.prior_starts != null || today_starts != null ? (tbl.prior_starts ?? 0) + (today_starts ?? 0) : tbl.totals.starts",
+    "total_heat": "=tbl.prior_heating != null || today_heat != null ? (tbl.prior_heating ?? 0) + (today_heat ?? 0) : tbl.totals.heating",
+    "total_dhw": "=tbl.prior_dhw != null || today_dhw != null ? (tbl.prior_dhw ?? 0) + (today_dhw ?? 0) : tbl.totals.dhw",
+    "mode_raw": "=(config.mode_entity ?? '') != '' ? lower(str(state(config.mode_entity) ?? '')) : ''",
+    "mode_label": "=mode_raw == 'heating' || mode_raw == 'heizen' ? 'Heizen' : (mode_raw == 'dhw' || mode_raw == 'hot_water' || mode_raw == 'warmwasser' ? 'Warmwasser' : (mode_raw == 'standby' || mode_raw == 'idle' || mode_raw == 'off' ? 'Standby' : ((config.mode_entity ?? '') != '' ? text(config.mode_entity) : '')))",
+    "mode_color": "=mode_raw == 'heating' || mode_raw == 'heizen' ? '#03a9f4' : (mode_raw == 'dhw' || mode_raw == 'hot_water' || mode_raw == 'warmwasser' ? '#ff7043' : skin.muted)",
+    "dur_24h": "=(config.avg_duration_24h_entity ?? '') != '' ? num(state(config.avg_duration_24h_entity)) : null",
+    "dur_7d": "=(config.avg_duration_7d_entity ?? '') != '' ? num(state(config.avg_duration_7d_entity)) : null"
+  },
+  "children": [
+    {
+      "type": "row",
+      "align": "center",
+      "gap": 8,
+      "children": [
+        {
+          "type": "icon",
+          "icon": "mdi:heat-pump-outline",
+          "size": 22,
+          "color": "skin.primary"
+        },
+        {
+          "type": "text",
+          "text": "=config.title ?? 'Wärmepumpe – Letzte 7 Tage'",
+          "size": "=size.title",
+          "weight": "semibold",
+          "color": "skin.text",
+          "flex": 1,
+          "max_lines": 1
+        },
+        {
+          "type": "box",
+          "visible": "=mode_label != ''",
+          "padding": [
+            3,
+            8
+          ],
+          "radius": 999,
+          "fill": "=alpha(mode_color, 0.16)",
+          "child": {
+            "type": "text",
+            "text": "=mode_label",
+            "size": 11,
+            "weight": "semibold",
+            "color": "=mode_color"
+          }
+        },
+        {
+          "type": "text",
+          "visible": "=tbl.updated != null",
+          "text": "=tbl.updated",
+          "size": 11,
+          "color": "skin.muted"
+        }
+      ]
+    },
+    {
+      "type": "box",
+      "visible": "=!configured",
+      "padding": 12,
+      "radius": 10,
+      "fill": "skin.box",
+      "child": {
+        "type": "text",
+        "text": "Bitte wähle mindestens einen Zähler-Sensor (Starts gesamt / Heizen / Warmwasser) in den Karteneinstellungen aus.",
+        "size": "=size.state",
+        "color": "skin.muted"
+      }
+    },
+    {
+      "type": "box",
+      "visible": "=configured && tbl.error != null",
+      "padding": 12,
+      "radius": 10,
+      "fill": "=alpha('#db4437', 0.12)",
+      "child": {
+        "type": "text",
+        "text": "='Fehler beim Laden der Statistiken: ' + tbl.error",
+        "size": "=size.state",
+        "color": "#db4437"
+      }
+    },
+    {
+      "type": "box",
+      "visible": "=configured && tbl == null",
+      "padding": 12,
+      "radius": 10,
+      "fill": "skin.box",
+      "child": {
+        "type": "text",
+        "text": "Statistiken werden geladen…",
+        "size": "=size.state",
+        "color": "skin.muted"
+      }
+    },
+    {
+      "type": "row",
+      "visible": "=configured && tbl != null && tbl.error == null && (config.show_summary_kpis ?? true)",
+      "gap": 8,
+      "children": [
+        {
+          "type": "box",
+          "flex": 1,
+          "padding": [
+            8,
+            10
+          ],
+          "radius": 10,
+          "fill": "skin.box",
+          "child": {
+            "type": "column",
+            "align": "start",
+            "gap": 2,
+            "children": [
+              {
+                "type": "text",
+                "text": "Heute",
+                "size": 11,
+                "color": "skin.muted"
+              },
+              {
+                "type": "text",
+                "text": "=today_starts != null ? str(round(today_starts)) : '–'",
+                "size": 16,
+                "weight": "bold",
+                "color": "skin.text"
+              }
+            ]
+          }
+        },
+        {
+          "type": "box",
+          "flex": 1,
+          "padding": [
+            8,
+            10
+          ],
+          "radius": 10,
+          "fill": "skin.box",
+          "child": {
+            "type": "column",
+            "align": "start",
+            "gap": 2,
+            "children": [
+              {
+                "type": "text",
+                "text": "Ø / Tag",
+                "size": 11,
+                "color": "skin.muted"
+              },
+              {
+                "type": "text",
+                "text": "=tbl.averages.starts != null ? fixed(tbl.averages.starts, 1) : '–'",
+                "size": 16,
+                "weight": "bold",
+                "color": "skin.text"
+              }
+            ]
+          }
+        },
+        {
+          "type": "box",
+          "visible": "=(config.avg_duration_24h_entity ?? '') != ''",
+          "flex": 1,
+          "padding": [
+            8,
+            10
+          ],
+          "radius": 10,
+          "fill": "skin.box",
+          "child": {
+            "type": "column",
+            "align": "start",
+            "gap": 2,
+            "children": [
+              {
+                "type": "text",
+                "text": "Ø Laufzeit 24h",
+                "size": 11,
+                "color": "skin.muted"
+              },
+              {
+                "type": "text",
+                "text": "=dur_24h != null ? fixed(dur_24h, 1) + ' min' : '–'",
+                "size": 15,
+                "weight": "bold",
+                "color": "skin.text"
+              }
+            ]
+          }
+        },
+        {
+          "type": "box",
+          "visible": "=(config.avg_duration_7d_entity ?? '') != ''",
+          "flex": 1,
+          "padding": [
+            8,
+            10
+          ],
+          "radius": 10,
+          "fill": "skin.box",
+          "child": {
+            "type": "column",
+            "align": "start",
+            "gap": 2,
+            "children": [
+              {
+                "type": "text",
+                "text": "Ø Laufzeit 7T",
+                "size": 11,
+                "color": "skin.muted"
+              },
+              {
+                "type": "text",
+                "text": "=dur_7d != null ? fixed(dur_7d, 1) + ' min' : '–'",
+                "size": 15,
+                "weight": "bold",
+                "color": "skin.text"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "type": "column",
+      "visible": "=configured && tbl != null && tbl.error == null",
+      "align": "stretch",
+      "gap": 0,
+      "children": [
+        {
+          "type": "row",
+          "padding": [
+            6,
+            8
+          ],
+          "gap": 6,
+          "children": [
+            {
+              "type": "text",
+              "text": "Datum",
+              "size": 11,
+              "weight": "semibold",
+              "color": "skin.muted",
+              "flex": 3
+            },
+            {
+              "type": "text",
+              "text": "Gesamt",
+              "size": 11,
+              "weight": "semibold",
+              "color": "skin.muted",
+              "align": "end",
+              "flex": 2
+            },
+            {
+              "type": "text",
+              "visible": "=show_heat",
+              "text": "Heizen",
+              "size": 11,
+              "weight": "semibold",
+              "color": "skin.muted",
+              "align": "end",
+              "flex": 2
+            },
+            {
+              "type": "text",
+              "visible": "=show_dhw",
+              "text": "WW",
+              "size": 11,
+              "weight": "semibold",
+              "color": "skin.muted",
+              "align": "end",
+              "flex": 2
+            },
+            {
+              "type": "text",
+              "visible": "=show_temp",
+              "text": "Ø Außen",
+              "size": 11,
+              "weight": "semibold",
+              "color": "skin.muted",
+              "align": "end",
+              "flex": 2
+            }
+          ]
+        },
+        {
+          "type": "box",
+          "height": 1,
+          "fill": "skin.border"
+        },
+        {
+          "type": "repeat",
+          "items": "=tbl.rows ?? []",
+          "direction": "column",
+          "gap": 0,
+          "template": {
+            "type": "column",
+            "align": "stretch",
+            "children": [
+              {
+                "type": "box",
+                "padding": [
+                  6,
+                  8
+                ],
+                "fill": "=item.is_today ? alpha(skin.primary, 0.08) : 'transparent'",
+                "child": {
+                  "type": "row",
+                  "align": "center",
+                  "gap": 6,
+                  "children": [
+                    {
+                      "type": "row",
+                      "flex": 3,
+                      "gap": 6,
+                      "align": "center",
+                      "children": [
+                        {
+                          "type": "text",
+                          "text": "=item.date",
+                          "size": 13,
+                          "weight": "=item.is_today ? 'semibold' : 'regular'",
+                          "color": "skin.text"
+                        },
+                        {
+                          "type": "text",
+                          "visible": "=item.is_today && tbl.updated != null",
+                          "text": "='bis ' + tbl.updated",
+                          "size": 10,
+                          "color": "skin.muted"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "text": "=(item.is_today ? today_starts : item.starts) != null ? str(round(item.is_today ? today_starts : item.starts)) : '–'",
+                      "size": 13,
+                      "weight": "semibold",
+                      "color": "skin.text",
+                      "align": "end",
+                      "flex": 2
+                    },
+                    {
+                      "type": "text",
+                      "visible": "=show_heat",
+                      "text": "=(item.is_today ? today_heat : item.heating) != null ? str(round(item.is_today ? today_heat : item.heating)) : '–'",
+                      "size": 13,
+                      "color": "#03a9f4",
+                      "align": "end",
+                      "flex": 2
+                    },
+                    {
+                      "type": "text",
+                      "visible": "=show_dhw",
+                      "text": "=(item.is_today ? today_dhw : item.dhw) != null ? str(round(item.is_today ? today_dhw : item.dhw)) : '–'",
+                      "size": 13,
+                      "color": "#ff7043",
+                      "align": "end",
+                      "flex": 2
+                    },
+                    {
+                      "type": "text",
+                      "visible": "=show_temp",
+                      "text": "=item.outdoor != null ? fixed(item.outdoor, 1) + ' °C' : '–'",
+                      "size": 13,
+                      "color": "skin.muted",
+                      "align": "end",
+                      "flex": 2
+                    }
+                  ]
+                }
+              },
+              {
+                "type": "box",
+                "height": 1,
+                "fill": "skin.border"
+              }
+            ]
+          }
+        },
+        {
+          "type": "box",
+          "padding": [
+            8,
+            8
+          ],
+          "child": {
+            "type": "row",
+            "align": "center",
+            "gap": 6,
+            "children": [
+              {
+                "type": "text",
+                "text": "Gesamt",
+                "size": 13,
+                "weight": "bold",
+                "color": "skin.text",
+                "flex": 3
+              },
+              {
+                "type": "text",
+                "text": "=total_starts != null ? str(round(total_starts)) : '–'",
+                "size": 13,
+                "weight": "bold",
+                "color": "skin.text",
+                "align": "end",
+                "flex": 2
+              },
+              {
+                "type": "text",
+                "visible": "=show_heat",
+                "text": "=total_heat != null ? str(round(total_heat)) : '–'",
+                "size": 13,
+                "weight": "bold",
+                "color": "#03a9f4",
+                "align": "end",
+                "flex": 2
+              },
+              {
+                "type": "text",
+                "visible": "=show_dhw",
+                "text": "=total_dhw != null ? str(round(total_dhw)) : '–'",
+                "size": 13,
+                "weight": "bold",
+                "color": "#ff7043",
+                "align": "end",
+                "flex": 2
+              },
+              {
+                "type": "text",
+                "visible": "=show_temp",
+                "text": "=tbl.totals.outdoor != null ? fixed(tbl.totals.outdoor, 1) + ' °C' : '–'",
+                "size": 13,
+                "weight": "bold",
+                "color": "skin.muted",
+                "align": "end",
+                "flex": 2
+              }
+            ]
+          }
+        },
+        {
+          "type": "box",
+          "visible": "=config.show_average_row ?? true",
+          "padding": [
+            2,
+            8
+          ],
+          "child": {
+            "type": "row",
+            "align": "center",
+            "gap": 6,
+            "children": [
+              {
+                "type": "text",
+                "text": "=tbl.averages.full_days > 0 ? 'Ø / Tag (' + str(tbl.averages.full_days) + ' volle Tage)' : 'Ø / Tag'",
+                "size": 12,
+                "color": "skin.muted",
+                "flex": 3
+              },
+              {
+                "type": "text",
+                "text": "=tbl.averages.starts != null ? fixed(tbl.averages.starts, 1) : '–'",
+                "size": 12,
+                "color": "skin.muted",
+                "align": "end",
+                "flex": 2
+              },
+              {
+                "type": "text",
+                "visible": "=show_heat",
+                "text": "=tbl.averages.heating != null ? fixed(tbl.averages.heating, 1) : '–'",
+                "size": 12,
+                "color": "skin.muted",
+                "align": "end",
+                "flex": 2
+              },
+              {
+                "type": "text",
+                "visible": "=show_dhw",
+                "text": "=tbl.averages.dhw != null ? fixed(tbl.averages.dhw, 1) : '–'",
+                "size": 12,
+                "color": "skin.muted",
+                "align": "end",
+                "flex": 2
+              },
+              {
+                "type": "text",
+                "visible": "=show_temp",
+                "text": "",
+                "size": 12,
+                "color": "skin.muted",
+                "align": "end",
+                "flex": 2
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
